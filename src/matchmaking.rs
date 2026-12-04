@@ -35,6 +35,7 @@ pub async fn looking_for_game(
     Json(req): Json<LfgRequest>,
 ) -> Result<Json<LfgResponse>, AppError> {
     let claims = verify_token(auth.token(), &state.config.jwt_secret)?;
+    crate::version_gate::check(&state, &req.app_version)?;
 
     if req.stun_endpoint.is_empty() || !req.stun_endpoint.contains(':') {
         return Err(AppError::BadRequest("Invalid stun_endpoint".into()));
@@ -189,7 +190,7 @@ pub async fn looking_for_game(
                 discord_id: claims.sub.clone(),
                 username: claims.username.clone(),
                 stun_endpoint: req.stun_endpoint,
-                app_version: req.app_version,
+                app_version: req.app_version.clone(),
                 rom_hash: req.rom_hash.clone(),
                 queued_at: Utc::now(),
                 match_info: None,
@@ -205,10 +206,11 @@ pub async fn looking_for_game(
         tokio::spawn(async move { discord::notify_lfg(&s, &u, &g).await });
 
         tracing::info!(
-            "Queued {} (game={} rom={})",
+            "Queued {} (game={} rom={} app=v{})",
             claims.username,
             game,
-            &req.rom_hash
+            &req.rom_hash,
+            &req.app_version
         );
         Ok(Json(LfgResponse {
             session_id,
@@ -380,6 +382,7 @@ pub async fn send_challenge(
     Json(req): Json<ChallengeRequest>,
 ) -> Result<Json<ChallengeResponse>, AppError> {
     let claims = verify_token(auth.token(), &state.config.jwt_secret)?;
+    crate::version_gate::check(&state, &req.app_version)?;
 
     if req.stun_endpoint.is_empty() || !req.stun_endpoint.contains(':') {
         return Err(AppError::BadRequest("Invalid stun_endpoint".into()));
@@ -448,6 +451,7 @@ pub async fn accept_challenge(
     Json(req): Json<AcceptChallengeRequest>,
 ) -> Result<Json<JoinRoomResponse>, AppError> {
     let claims = verify_token(auth.token(), &state.config.jwt_secret)?;
+    crate::version_gate::check(&state, &req.app_version)?;
 
     if req.stun_endpoint.is_empty() || !req.stun_endpoint.contains(':') {
         return Err(AppError::BadRequest("Invalid stun_endpoint".into()));
@@ -775,6 +779,7 @@ pub async fn match_status(
         return Ok(Json(MatchStatusResponse {
             status: MatchStatus::Cancelled,
             match_info: None,
+            notice: None,
         }));
     }
 
@@ -800,17 +805,80 @@ pub async fn match_status(
             return Ok(Json(MatchStatusResponse {
                 status: MatchStatus::Cancelled,
                 match_info: None,
+                notice: None,
             }));
         }
         Ok(Json(MatchStatusResponse {
             status: MatchStatus::Matched,
             match_info: Some(info),
+            notice: None,
         }))
     } else {
+        let notice = state.queue.get(&session_id).and_then(|me| {
+            let others: Vec<QueueEntry> = state
+                .queue
+                .iter()
+                .filter(|e| e.key() != &session_id)
+                .map(|e| e.value().clone())
+                .collect();
+            queue_notice(&me, &others)
+        });
         Ok(Json(MatchStatusResponse {
             status: MatchStatus::Queued,
             match_info: None,
+            notice,
         }))
+    }
+}
+
+/// Pairing needs an exact `app_version` and `rom_hash` match, and a player
+/// who differs on either just waits, with nothing saying why. That's what
+/// happened on 2026-12-03: two MK2 players queued side by side for minutes
+/// on different ROMs. This names the most useful reason when someone in the
+/// same game is waiting but can't be paired with `me`.
+///
+/// `rom_hash` is `[game:]<rom fnv>@<core tag>[#actions]` (the client's
+/// `matchmaking::rom_key`), so a ROM difference and an FBNeo core
+/// difference can be told apart.
+pub(crate) fn queue_notice(me: &QueueEntry, others: &[QueueEntry]) -> Option<String> {
+    let game = crate::game::from_rom_hash(&me.rom_hash);
+    let split = |h: &str| -> (String, String) {
+        let h = h.split_once(':').map_or(h, |(_, rest)| rest);
+        let (rom, core) = h.split_once('@').unwrap_or((h, ""));
+        (rom.to_string(), core.to_string())
+    };
+    let (my_rom, my_core) = split(&me.rom_hash);
+    let (mut version, mut rom, mut core) = (0, 0, 0);
+    for e in others {
+        if e.cancelled
+            || e.match_info.is_some()
+            || e.discord_id == me.discord_id
+            || crate::game::from_rom_hash(&e.rom_hash) != game
+        {
+            continue;
+        }
+        let (their_rom, their_core) = split(&e.rom_hash);
+        if e.app_version != me.app_version {
+            version += 1;
+        } else if their_rom != my_rom {
+            rom += 1;
+        } else if e.rom_hash != me.rom_hash || their_core != my_core {
+            core += 1;
+        }
+    }
+    let players = |n: usize| if n == 1 { "1 player".to_string() } else { format!("{n} players") };
+    // Most actionable first: a ROM is something the player can swap.
+    if rom > 0 {
+        Some(format!(
+            "{} waiting with a different ROM (yours: {my_rom})",
+            players(rom)
+        ))
+    } else if version > 0 {
+        Some(format!("{} waiting on a different Freeplay version", players(version)))
+    } else if core > 0 {
+        Some(format!("{} waiting with a different emulator core", players(core)))
+    } else {
+        None
     }
 }
 
@@ -1290,6 +1358,7 @@ pub async fn create_room(
     Json(req): Json<CreateRoomRequest>,
 ) -> Result<Json<CreateRoomResponse>, AppError> {
     let claims = verify_token(auth.token(), &state.config.jwt_secret)?;
+    crate::version_gate::check(&state, &req.app_version)?;
 
     if req.stun_endpoint.is_empty() || !req.stun_endpoint.contains(':') {
         return Err(AppError::BadRequest("Invalid stun_endpoint".into()));
@@ -1355,6 +1424,7 @@ pub async fn join_room(
     Json(req): Json<JoinRoomRequest>,
 ) -> Result<Json<JoinRoomResponse>, AppError> {
     let claims = verify_token(auth.token(), &state.config.jwt_secret)?;
+    crate::version_gate::check(&state, &req.app_version)?;
 
     if req.stun_endpoint.is_empty() || !req.stun_endpoint.contains(':') {
         return Err(AppError::BadRequest("Invalid stun_endpoint".into()));
@@ -1779,6 +1849,7 @@ pub async fn create_lobby(
     Json(req): Json<CreateLobbyRequest>,
 ) -> Result<Json<CreateLobbyResponse>, AppError> {
     let claims = verify_token(auth.token(), &state.config.jwt_secret)?;
+    crate::version_gate::check(&state, &req.app_version)?;
     if req.stun_endpoint.is_empty() || !req.stun_endpoint.contains(':') {
         return Err(AppError::BadRequest("Invalid stun_endpoint".into()));
     }
@@ -1824,6 +1895,7 @@ pub async fn join_lobby(
     Json(req): Json<JoinLobbyRequest>,
 ) -> Result<Json<LobbyStateResponse>, AppError> {
     let claims = verify_token(auth.token(), &state.config.jwt_secret)?;
+    crate::version_gate::check(&state, &req.app_version)?;
     if req.stun_endpoint.is_empty() || !req.stun_endpoint.contains(':') {
         return Err(AppError::BadRequest("Invalid stun_endpoint".into()));
     }
@@ -2264,6 +2336,53 @@ mod tests {
     use super::{lobby_room_summary, normalize_lobby_chat, sanitize_lobby_name};
     use crate::models::{LobbyMatchFormat, SparRoom};
     use chrono::Utc;
+
+    fn queued(id: &str, version: &str, rom_hash: &str) -> crate::models::QueueEntry {
+        crate::models::QueueEntry {
+            session_id: format!("s-{id}"),
+            discord_id: id.into(),
+            username: id.into(),
+            stun_endpoint: "1.2.3.4:7000".into(),
+            app_version: version.into(),
+            rom_hash: rom_hash.into(),
+            queued_at: Utc::now(),
+            match_info: None,
+            cancelled: false,
+            relayed_addr: None,
+        }
+    }
+
+    #[test]
+    fn queue_notice_names_a_rom_mismatch() {
+        // The pair from the 2026-12-03 logs.
+        let me = queued("a", "0.11.0", "3ade43d7@unknown");
+        let other = queued("b", "0.11.0", "0d56eaaa@unknown");
+        let n = super::queue_notice(&me, &[other]).unwrap();
+        assert_eq!(n, "1 player waiting with a different ROM (yours: 3ade43d7)");
+    }
+
+    #[test]
+    fn queue_notice_tells_version_and_core_apart() {
+        let me = queued("a", "0.11.0", "905c1cf1@cf53523");
+        let v = super::queue_notice(&me, &[queued("b", "0.10.2", "905c1cf1@cf53523")]);
+        assert_eq!(v.unwrap(), "1 player waiting on a different Freeplay version");
+        let c = super::queue_notice(&me, &[queued("b", "0.11.0", "905c1cf1@unknown")]);
+        assert_eq!(c.unwrap(), "1 player waiting with a different emulator core");
+    }
+
+    #[test]
+    fn queue_notice_is_silent_when_nobody_relevant_is_waiting() {
+        let me = queued("a", "0.11.0", "905c1cf1@cf53523");
+        let mut cancelled = queued("b", "0.11.0", "0d56eaaa@cf53523");
+        cancelled.cancelled = true;
+        let other_game = queued("c", "0.11.0", "nbajam:1234abcd@cf53523");
+        let me_again = queued("a", "0.11.0", "0d56eaaa@cf53523");
+        let compatible = queued("d", "0.11.0", "905c1cf1@cf53523");
+        assert_eq!(
+            super::queue_notice(&me, &[cancelled, other_game, me_again, compatible]),
+            None
+        );
+    }
 
     #[test]
     fn sanitize_lobby_name_keeps_plain_player_text() {

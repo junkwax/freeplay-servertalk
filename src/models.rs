@@ -61,6 +61,11 @@ pub enum MatchStatus {
 pub struct MatchStatusResponse {
     pub status: MatchStatus,
     pub match_info: Option<MatchInfo>,
+    /// While queued: why players already waiting can't be paired with this
+    /// one (see `matchmaking::queue_notice`). Absent when there's nothing to
+    /// say; older clients ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

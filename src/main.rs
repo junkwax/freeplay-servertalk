@@ -9,6 +9,7 @@ mod models;
 mod state;
 mod sweeper;
 mod turn;
+mod version_gate;
 
 use axum::{
     routing::{get, post},
@@ -37,6 +38,7 @@ async fn main() -> anyhow::Result<()> {
     let state = AppState::new(config).await?;
 
     sweeper::spawn(state.clone());
+    version_gate::spawn(state.clone());
 
     let cors = CorsLayer::new()
         .allow_origin(Any)

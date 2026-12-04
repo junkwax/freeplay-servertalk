@@ -64,6 +64,7 @@ pub struct AppState {
     pub lobby_thumbs: Arc<DashMap<String, (Vec<u8>, DateTime<Utc>)>>,
     /// nonce → issued-at timestamp for in-flight Discord OAuth CSRF tokens.
     pub oauth_states: Arc<DashMap<String, OAuthState>>,
+    pub version_gate: crate::version_gate::VersionGate,
 }
 
 impl AppState {
@@ -87,6 +88,7 @@ impl AppState {
             spectator_frames: Arc::new(DashMap::new()),
             lobby_thumbs: Arc::new(DashMap::new()),
             oauth_states: Arc::new(DashMap::new()),
+            version_gate: Default::default(),
         })
     }
 }

@@ -61,6 +61,27 @@ never meet; `game.rs` only names the game for logs, Discord posts and listings. 
 `/matches/live` take `?game=` (absent = `mk2`, so existing clients see what they always saw; `all` = every game) and
 return a `game` field per item. Wavenet cabinets use their own service, freeplay-wavenet, with the same match API.
 
+## Version gate (`version_gate.rs`)
+
+`/match/lfg`, `/challenges` (send + accept), `/room/create`, `/room/join/:id`, `/koh` (create) and `/koh/:id/join`
+refuse a client older than the newest Freeplay release with **HTTP 426** and
+`{error, upgrade_required, latest_version, download_url}`. Without it an outdated client just sits in a queue no
+current client can reach, because pairing needs an exact `app_version` match.
+
+- The required version follows `CLIENT_RELEASE_REPO`'s GitHub releases (default `junkwax/freeplay-gametalk`,
+  polled every 5 min, drafts and prereleases ignored), so a client release needs no server deploy.
+- A release only becomes required `VERSION_GATE_GRACE_MINS` (default 30) after it's published: release.yml
+  publishes once the Windows job is done and the Linux/macOS assets arrive later.
+- `MIN_APP_VERSION=X.Y.Z` pins the requirement instead. `CLIENT_RELEASE_REPO=` (empty) turns the gate off.
+- If GitHub has never answered, the gate stays open. A failed poll keeps the last good answer.
+- The `error` text is self-contained and carries the download link, because clients from before the gate print it
+  verbatim (as `LFG response missing session_id: {...}`). Clients from 0.11.1 on turn a 426 into an update screen.
+- 426, not 403: clients treat 401/403 as an expired login.
+
+While a player is queued, `/match/status` also carries `notice` when someone in the same game is waiting but can't be
+paired with them, naming the reason: different ROM (with the player's own ROM hash), different Freeplay version, or a
+different emulator core (`matchmaking::queue_notice`). Older clients ignore the field.
+
 ## Matchmaking algorithm
 
 ```rust

@@ -21,6 +21,12 @@ pub struct Config {
     // server-side; public clients only upload incidents to this service.
     pub github_issues_repo: Option<String>,
     pub github_issues_token: Option<String>,
+
+    // Matchmaking version gate (see version_gate.rs). The required client
+    // version follows this repo's GitHub releases unless MIN_APP_VERSION pins it.
+    pub client_release_repo: String,
+    pub min_app_version: Option<String>,
+    pub version_gate_grace_mins: i64,
 }
 
 impl Config {
@@ -41,6 +47,16 @@ impl Config {
             stats_api_key: std::env::var("STATS_API_KEY").ok(),
             github_issues_repo: std::env::var("GITHUB_ISSUES_REPO").ok(),
             github_issues_token: std::env::var("GITHUB_ISSUES_TOKEN").ok(),
+            client_release_repo: std::env::var("CLIENT_RELEASE_REPO")
+                .map(|s| s.trim().to_string())
+                .unwrap_or_else(|_| "junkwax/freeplay-gametalk".to_string()),
+            min_app_version: std::env::var("MIN_APP_VERSION")
+                .ok()
+                .filter(|s| !s.trim().is_empty()),
+            version_gate_grace_mins: std::env::var("VERSION_GATE_GRACE_MINS")
+                .ok()
+                .and_then(|s| s.trim().parse().ok())
+                .unwrap_or(30),
         })
     }
 
